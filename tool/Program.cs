@@ -19,6 +19,8 @@ foreach (var f in Directory.GetFiles(Path.Combine(root, "sets"), "*.json").Order
     if (only.Count > 0 && !only.Contains(no)) continue;
     var set = JsonNode.Parse(File.ReadAllText(f))!;
     Check.Run(set, no);
+    if (int.Parse(no) >= 9) Balance.Run(set, no);
+    Console.WriteLine($"[{no}] 정답 분포 " + string.Join(" ", Check.AllChoice(set).GroupBy(q => q["a"].I()).OrderBy(g => g.Key).Select(g => $"{g.Key}:{g.Count()}")));
     var dir = Directory.CreateDirectory(Path.Combine(root, no)).FullName;
     Paper.Build(set, no, Path.Combine(dir, $"N3模試_第{no}回_問題用紙.pdf"));
     Paper.BuildAnswers(set, no, Path.Combine(dir, $"N3模試_第{no}回_解答・スクリプト・単語.pdf"));
@@ -75,6 +77,43 @@ static class Check
         foreach (var q in s["dokkai"]!["p7"]!["qs"].A()) yield return q;
         foreach (var p in new[] { "p1", "p2", "p3", "p4", "p5" }) foreach (var q in s["chokai"]![p].A()) yield return q;
     }
+}
+
+// 정답 번호가 한쪽으로 몰리지 않도록, 문제군마다 정답 위치를 고르게 재배치한다(정답 보기와 목표 위치 보기를 맞바꿈).
+static class Balance
+{
+    public static void Run(JsonNode s, string no)
+    {
+        IEnumerable<JsonNode> M(string p) => s["moji"]![p].A();
+        IEnumerable<JsonNode> C(string p) => s["chokai"]![p].A();
+        var dok = s["dokkai"]!["p4"].A()
+            .Concat(s["dokkai"]!["p5"].A().SelectMany(t => t["qs"].A()))
+            .Concat(s["dokkai"]!["p6"]!["qs"].A())
+            .Concat(s["dokkai"]!["p7"]!["qs"].A().Where(q => !Lettered(q)));
+        var groups = new (string, IEnumerable<JsonNode>)[]
+        {
+            ("m1", M("p1")), ("m2", M("p2")), ("m3", M("p3")), ("m4", M("p4")), ("m5", M("p5")),
+            ("b1", s["bunpo"]!["p1"].A()), ("b3", s["bunpo"]!["p3"]!["items"].A()), ("d", dok),
+            ("c1", C("p1")), ("c2", C("p2")), ("c3", C("p3")), ("c45", C("p4").Concat(C("p5"))),
+        };
+        foreach (var (name, items) in groups)
+        {
+            var list = items.ToList();
+            int seed = (no + name).Aggregate(17, (h, ch) => h * 31 + ch);
+            var rnd = new Random(seed);
+            var targets = list.Select((q, i) => i % q["o"]!.AsArray().Count + 1).OrderBy(_ => rnd.Next()).ToList();
+            for (int i = 0; i < list.Count; i++)
+            {
+                var q = list[i]; var o = q["o"]!.AsArray();
+                int a = q["a"].I(), t = Math.Min(targets[i], o.Count);
+                if (a == t) continue;
+                string va = o[a - 1].S(), vt = o[t - 1].S();
+                o[a - 1] = vt; o[t - 1] = va; q["a"] = t;
+            }
+        }
+    }
+    // 보기가 Ａ/Ｂ처럼 순서가 의미 있는 경우는 건드리지 않는다.
+    static bool Lettered(JsonNode q) => q["o"].Strs().All(x => x.Length <= 4 && x.All(c => "ＡＢＣＤとと、".Contains(c)));
 }
 
 static class Paper
