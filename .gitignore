@@ -1,3 +1,7 @@
-﻿.cache/
-tool/bin/
-tool/obj/
+﻿# GitHub에는 청해 MP3와 README만 올린다. 나머지(문제·해답 PDF, 빌더, 문제 데이터)는 로컬 전용.
+/*
+!/.gitignore
+!/README.md
+!/[0-9][0-9]/
+/[0-9][0-9]/*
+!/[0-9][0-9]/*.mp3
