@@ -444,13 +444,13 @@ static class Audio
     // 목소리: N 해설(여), F 여자, M 남자, F2/M2 다른 사람
     public static Dictionary<string, (string voice, string rate, string pitch)> Voices = new()
     {
-        // 원본 녹음 측정값(중앙 피치)에 맞춤: 해설 여성 ~225Hz, 번호 남성 ~140Hz, 대화 남 ~165Hz, 대화 여 ~290Hz
-        ["N"] = ("ja-JP-NanamiNeural", "-6%", "-28Hz"),
-        ["NM"] = ("ja-JP-KeitaNeural", "-6%", "+20Hz"),
-        ["F"] = ("ja-JP-NanamiNeural", "+0%", "+32Hz"),
-        ["F2"] = ("ja-JP-NanamiNeural", "+5%", "+52Hz"),
-        ["M"] = ("ja-JP-KeitaNeural", "+0%", "+62Hz"),
-        ["M2"] = ("ja-JP-KeitaNeural", "-3%", "+42Hz"),
+        // 자연음: 피치는 건드리지 않는다(사용자 선택). 해설은 조금 느리게만.
+        ["N"] = ("ja-JP-NanamiNeural", "-8%", "+0Hz"),
+        ["NM"] = ("ja-JP-KeitaNeural", "-8%", "+0Hz"),
+        ["F"] = ("ja-JP-NanamiNeural", "+0%", "+0Hz"),
+        ["F2"] = ("ja-JP-NanamiNeural", "+0%", "+0Hz"),
+        ["M"] = ("ja-JP-KeitaNeural", "+0%", "+0Hz"),
+        ["M2"] = ("ja-JP-KeitaNeural", "+0%", "+0Hz"),
     };
     public static double PauseAnswerP12 = 12, PauseRead = 20, PauseShort = 8, Gap = 0.5;
 
