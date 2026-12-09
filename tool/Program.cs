@@ -145,6 +145,7 @@ static class Paper
 {
     const string Min = "Yu Mincho", Goth = "MS Gothic", Ko = "Malgun Gothic";
     static readonly string[] Circ = ["", "１", "２", "３", "４"];
+    static readonly string[] Circ2 = ["", "①", "②", "③", "④"];
 
     // [ ]로 감싼 부분에 밑줄
     static void Rich(TextDescriptor t, string s)
@@ -175,10 +176,10 @@ static class Paper
             {
                 l.PrimaryLayer();
                 if (head.Length > 0)
-                    Out(l.Layer().PaddingTop(16, Unit.Millimetre).PaddingHorizontal(28, Unit.Millimetre))
+                    Out(l.Layer().PaddingTop(15, Unit.Millimetre).PaddingHorizontal(28, Unit.Millimetre))
                         .Text(head).FontFamily(Goth, Ko).FontSize(8.5f).FontColor(Colors.Grey.Darken2);
                 if (folio)
-                    Out(l.Layer().PaddingBottom(16, Unit.Millimetre).PaddingHorizontal(28, Unit.Millimetre).AlignBottom())
+                    Out(l.Layer().PaddingBottom(15, Unit.Millimetre).PaddingHorizontal(23, Unit.Millimetre).AlignBottom())
                         .Text(ctx.PageNumber.ToString()).FontFamily(Goth).FontSize(10);
                 if (tab != null)
                 {
@@ -203,7 +204,7 @@ static class Paper
     {
         int max = o.Max(x => x.Length);
         int cols = max <= 6 ? 4 : max <= 15 ? 2 : 1;
-        col.Item().PaddingLeft(13, Unit.Millimetre).PaddingTop(3).PaddingBottom(12).Table(tb =>
+        col.Item().PaddingLeft(13, Unit.Millimetre).PaddingTop(3).PaddingBottom(BookMode ? 4 : 12).Table(tb =>
         {
             tb.ColumnsDefinition(cd => { for (int i = 0; i < cols; i++) cd.RelativeColumn(); });
             for (int i = 0; i < o.Length; i++)
@@ -229,7 +230,7 @@ static class Paper
 
     // 問題 머리 줄: 굵은 고딕 "問題１" + 지시문
     static void Instr(ColumnDescriptor col, string label, string text) =>
-        col.Item().PaddingTop(4).PaddingBottom(14).Text(t =>
+        col.Item().PaddingTop(4).PaddingBottom(BookMode ? 7 : 14).Text(t =>
         {
             t.DefaultTextStyle(x => x.FontFamily(Goth).FontSize(11.5f).LineHeight(1.55f));
             t.Span(label + "　").Bold().FontSize(13);
@@ -245,11 +246,11 @@ static class Paper
 
     static void Boxed(ColumnDescriptor col, string text) =>
         col.Item().PaddingVertical(6).Border(0.8f).PaddingVertical(10).PaddingHorizontal(12)
-           .Text(t => { t.DefaultTextStyle(x => x.LineHeight(1.75f)); Rich(t, text); });
+           .Text(t => { t.DefaultTextStyle(x => x.LineHeight(BookMode ? 1.55f : 1.75f)); Rich(t, text); });
 
     static void Passage(ColumnDescriptor col, string text) =>
         col.Item().PaddingTop(4).PaddingBottom(10).PaddingHorizontal(4)
-           .Text(t => { t.DefaultTextStyle(x => x.LineHeight(1.9f)); Rich(t, text); });
+           .Text(t => { t.DefaultTextStyle(x => x.LineHeight(BookMode ? 1.65f : 1.9f)); Rich(t, text); });
 
     // 책 모드: 재단 A4(210×297) + 사방 도련 3mm = 216×303. 탭은 바깥쪽 가장자리까지(도련), 글자는 재단선에서 10mm 이상 안쪽.
     public static bool BookMode;
@@ -257,15 +258,15 @@ static class Paper
     public static readonly PageSize A4Bleed = new(216, 303, Unit.Millimetre);
 
     public static void BookPage(IDocumentContainer d, string head, string? tab, bool folio, Action<ColumnDescriptor> body,
-                                string font = Min, float size = 11.5f)
+                                string font = Min, float size = 10.5f)
     {
         d.Page(p =>
         {
             p.Size(A4Bleed);
-            p.MarginHorizontal(28, Unit.Millimetre);   // 재단선에서 25mm
-            p.MarginTop(25, Unit.Millimetre);
-            p.MarginBottom(25, Unit.Millimetre);
-            p.DefaultTextStyle(x => x.FontFamily(font, Min, Ko).FontSize(size).LineHeight(1.6f));
+            p.MarginHorizontal(23, Unit.Millimetre);   // 재단선에서 20mm
+            p.MarginTop(22, Unit.Millimetre);
+            p.MarginBottom(22, Unit.Millimetre);
+            p.DefaultTextStyle(x => x.FontFamily(font, Min, Ko).FontSize(size).LineHeight(1.45f));
             p.Foreground().Dynamic(new Chrome(head, tab, folio));
             p.Content().Column(body);
         });
@@ -378,6 +379,10 @@ static class Paper
         });
     }
 
+    // 책은 빽빽하게: 問題 사이 쪽 넘김 대신 여백만\r
+    static void Brk(ColumnDescriptor col) { if (BookMode) col.Item().Height(5, Unit.Millimetre); else col.Item().PageBreak(); }
+    static void Gap(ColumnDescriptor col) { if (BookMode) col.Item().Height(4, Unit.Millimetre); else col.Item().PageBreak(); }
+
     // ── 영역별 본문 ──
     public static void Moji(IDocumentContainer d, JsonNode s, string no)
     {
@@ -388,16 +393,16 @@ static class Paper
             int n = 1;
             Instr(col, "問題１", "＿＿＿のことばの読み方として最もよいものを、１・２・３・４から一つえらびなさい。");
             foreach (var q in m["p1"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
-            col.Item().PageBreak();
+            Brk(col);
             Instr(col, "問題２", "＿＿＿のことばを漢字で書くとき、最もよいものを、１・２・３・４から一つえらびなさい。");
             foreach (var q in m["p2"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
-            col.Item().PageBreak();
+            Brk(col);
             Instr(col, "問題３", "（　　）に入れるのに最もよいものを、１・２・３・４から一つえらびなさい。");
             foreach (var q in m["p3"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
-            col.Item().PageBreak();
+            Brk(col);
             Instr(col, "問題４", "＿＿＿に意味が最も近いものを、１・２・３・４から一つえらびなさい。");
             foreach (var q in m["p4"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
-            col.Item().PageBreak();
+            Brk(col);
             Instr(col, "問題５", "つぎのことばの使い方として最もよいものを、１・２・３・４から一つえらびなさい。");
             foreach (var q in m["p5"].A())
             {
@@ -424,7 +429,7 @@ static class Paper
             Title(col, no, "言語知識（文法）", "文法・読解 70分");
             Instr(col, "問題１", "つぎの文の（　　）に入れるのに最もよいものを、１・２・３・４から一つえらびなさい。");
             foreach (var q in b["p1"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
-            col.Item().PageBreak();
+            Brk(col);
             Instr(col, "問題２", "つぎの文の　★　に入る最もよいものを、１・２・３・４から一つえらびなさい。");
             StarExample(col);
             foreach (var q in b["p2"].A())
@@ -433,7 +438,7 @@ static class Paper
                 var blanks = string.Join("　", Enumerable.Range(1, 4).Select(i => i == star ? "＿＿★＿＿" : "＿＿＿＿"));
                 Question(col, $"{n++}", $"{q["pre"].S()}　{blanks}　{q["post"].S()}", q["o"].Strs());
             }
-            col.Item().PageBreak();
+            Brk(col);
             var p3 = b["p3"]!;
             Instr(col, "問題３", $"つぎの文章を読んで、文章全体の内容を考えて、[{n}]から[{n + 3}]の中に入る最もよいものを、１・２・３・４から一つえらびなさい。".Replace("[", "（").Replace("]", "）"));
             col.Item().PaddingBottom(6).Text(p3["intro"].S());
@@ -443,7 +448,7 @@ static class Paper
                 c.Item().AlignRight().Text(p3["author"].S());
                 c.Item().PaddingTop(6).Text(t => { t.DefaultTextStyle(x => x.LineHeight(1.95f)); Rich(t, p3["text"].S()); });
             });
-            col.Item().PageBreak();
+            Brk(col);
             foreach (var q in p3["items"].A()) Question(col, $"{n++}", "", q["o"].Strs());
         });
         return 1 + b["p1"].A().Count() + b["p2"].A().Count() + b["p3"]!["items"].A().Count();
@@ -478,7 +483,7 @@ static class Paper
             int k = 1;
             foreach (var t in dk["p4"].A())
             {
-                if (k > 1) col.Item().PageBreak();
+                if (k > 1) Gap(col);
                 col.Item().PaddingTop(2).Text($"（{k++}）").FontFamily(Goth).Bold();
                 if (t["lead"] != null) col.Item().PaddingTop(2).Text(t["lead"].S());
                 if (t["box"] != null) Boxed(col, t["box"].S());
@@ -486,21 +491,21 @@ static class Paper
                 col.Item().PaddingTop(6);
                 Question(col, $"{n++}", t["q"].S(), t["o"].Strs());
             }
-            col.Item().PageBreak();
+            Brk(col);
             Instr(col, "問題５", "つぎの（１）と（２）の文章を読んで、質問に答えなさい。答えは、１・２・３・４から最もよいものを一つえらびなさい。");
             k = 1;
             foreach (var t in dk["p5"].A())
             {
-                if (k > 1) col.Item().PageBreak();
+                if (k > 1) Gap(col);
                 col.Item().Text($"（{k++}）").FontFamily(Goth).Bold();
                 Passage(col, t["text"].S());
                 foreach (var q in t["qs"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
             }
-            col.Item().PageBreak();
+            Brk(col);
             Instr(col, "問題６", "つぎの文章を読んで、質問に答えなさい。答えは、１・２・３・４から最もよいものを一つえらびなさい。");
             Passage(col, dk["p6"]!["text"].S());
             foreach (var q in dk["p6"]!["qs"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
-            col.Item().PageBreak();
+            Brk(col);
             var p7 = dk["p7"]!;
             Instr(col, "問題７", p7["lead"].S() + "答えは、１・２・３・４から最もよいものを一つえらびなさい。");
             foreach (var q in p7["qs"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
@@ -517,14 +522,14 @@ static class Paper
             BigHead(col, "問題１", "問題１では、まず質問を聞いてください。それから話を聞いて、問題用紙の１から４の中から、最もよいものを一つえらんでください。");
             int i = 1;
             foreach (var q in ck["p1"].A()) Question(col, $"{i++}番", "", q["o"].Strs());
-            col.Item().PageBreak();
+            Brk(col);
             BigHead(col, "問題２", "問題２では、まず質問を聞いてください。そのあと、問題用紙を見てください。読む時間があります。それから話を聞いて、問題用紙の１から４の中から、最もよいものを一つえらんでください。");
             i = 1;
             foreach (var q in ck["p2"].A()) Question(col, $"{i++}番", "", q["o"].Strs());
-            col.Item().PageBreak();
+            Brk(col);
             BigHead(col, "問題３", "問題３では、問題用紙に何もいんさつされていません。この問題は、全体としてどんな内容かを聞く問題です。話の前に質問はありません。まず話を聞いてください。それから、質問とせんたくしを聞いて、１から４の中から、最もよいものを一つえらんでください。");
             col.Item().PaddingTop(6).Text("－メモ－").FontFamily(Goth).FontSize(10);
-            col.Item().PageBreak();
+            Brk(col);
             BigHead(col, "問題４", "問題４では、えを見ながら質問を聞いてください。やじるし（➡）の人は何と言いますか。１から３の中から、最もよいものを一つえらんでください。");
             i = 1;
             foreach (var q in ck["p4"].A())
@@ -536,7 +541,7 @@ static class Paper
                     r.RelativeItem().Height(42, Unit.Millimetre).Svg(Scene.Svg(q["scene"]));
                 });
             }
-            col.Item().PageBreak();
+            Brk(col);
             BigHead(col, "問題５", "問題５では、問題用紙に何もいんさつされていません。まず文を聞いてください。それから、そのへんじを聞いて、１から３の中から、最もよいものを一つえらんでください。");
             col.Item().PaddingTop(6).Text("－メモ－").FontFamily(Goth).FontSize(10);
         });
@@ -816,6 +821,17 @@ static class Paper
                 {
                     void Key(string title, IEnumerable<(string label, int ans)> items)
                     {
+                        if (!breaks)
+                        {
+                            // 책: 한 줄로 이어 쓰기  1 ③　2 ①　…
+                            col.Item().PaddingTop(3).Text(t =>
+                            {
+                                t.DefaultTextStyle(x => x.FontFamily(Goth, Ko).FontSize(8).LineHeight(1.45f));
+                                t.Span(title + "　").Bold();
+                                foreach (var (l, a) in items) { t.Span($"{l} "); t.Span(Circ2[a] + "　"); }
+                            });
+                            return;
+                        }
                         col.Item().PaddingTop(8).Text(title).FontFamily(Goth).Bold();
                         col.Item().Table(tb =>
                         {
@@ -839,14 +855,14 @@ static class Paper
                         Key("聴解 " + label, ck[p].A().Select((q, i) => ($"{i + 1}番", q["a"].I())));
 
                     if (breaks) col.Item().PageBreak();
-                    col.Item().PaddingTop(breaks ? 0 : 14).Text("聴解スクリプト").FontFamily(Goth).FontSize(13).Bold();
+                    col.Item().PaddingTop(breaks ? 0 : 6).Text("聴解スクリプト").FontFamily(Goth).FontSize(breaks ? 13 : 9.5f).Bold();
                     foreach (var (kind, line) in Audio.Script(s))
                     {
                         if (kind == "pause" || kind == "chime") continue;
                         if (kind == "N" && (line.StartsWith("問題") && line.Length <= 4))
-                        { col.Item().PaddingTop(10).Text(line).FontFamily(Goth).Bold(); continue; }
+                        { col.Item().PaddingTop(breaks ? 10 : 4).Text(line).FontFamily(Goth).FontSize(breaks ? 10.5f : 8.5f).Bold(); continue; }
                         var who = kind switch { "M" => "男：", "F" => "女：", "M2" => "男２：", "F2" => "女２：", _ => "" };
-                        col.Item().PaddingLeft(kind == "N" ? 0 : 10).Text(who + line).FontSize(10);
+                        col.Item().PaddingLeft(kind == "N" ? 0 : (breaks ? 10 : 6)).Text(who + line).FontSize(breaks ? 10 : 8).LineHeight(breaks ? 1.5f : 1.4f);
                     }
 
                     if (!vocab) return;
@@ -889,7 +905,7 @@ static class Qr
 static class Book
 {
     const string Kr = "Noto Serif KR", Min = "Yu Mincho", Goth = "MS Gothic";
-    public const string Title = "JLPT N3 실전 모의고사 15회";
+
 
     static int Count(Action<IDocumentContainer> a)
     {
@@ -899,7 +915,23 @@ static class Book
 
     static void Blank(IDocumentContainer d) => d.Page(p => { p.Size(Paper.A4Bleed); p.Content(); });
 
-    public static void Build(List<(string no, JsonNode set)> sets, string dir)
+    static string Title = "", Vol = "", Range = "";
+
+    // 5회씩 3권
+    public static void Build(List<(string no, JsonNode set)> all, string dir)
+    {
+        int v = 1;
+        foreach (var part in all.Chunk(5))
+        {
+            Vol = $"{v}권";
+            Range = $"제{int.Parse(part[0].no)}~{int.Parse(part[^1].no)}회";
+            Title = $"JLPT N3 실전 모의고사 {Vol}";
+            BuildVolume(part.ToList(), Path.Combine(dir, $"N3모의고사_{v}권_내지_A4.pdf"));
+            v++;
+        }
+    }
+
+    static void BuildVolume(List<(string no, JsonNode set)> sets, string path)
     {
         Paper.BookMode = true;
         var chunks = new List<Action<IDocumentContainer>> { d => Front(d, sets) };
@@ -910,7 +942,7 @@ static class Book
             try { return Count(c); }
             catch (Exception e) { throw new Exception($"book chunk {i} 실패", e); }
         }).ToList();
-        var path = Path.Combine(dir, "N3모의고사15회_내지_A4.pdf");
+
         Document.Create(d =>
         {
             for (int i = 0; i < chunks.Count; i++)
@@ -946,7 +978,8 @@ static class Book
         KrPage(d, "", c =>
         {
             c.Item().PaddingTop(70, Unit.Millimetre).AlignCenter().Text("JLPT N3").FontFamily(Goth).FontSize(40).Bold();
-            c.Item().PaddingTop(6).AlignCenter().Text("실전 모의고사 15회").FontSize(26).Bold();
+            c.Item().PaddingTop(6).AlignCenter().Text($"실전 모의고사 {Vol}").FontSize(26).Bold();
+            c.Item().PaddingTop(4).AlignCenter().Text(Range).FontSize(16);
             c.Item().PaddingTop(14).AlignCenter().Text("문자·어휘 · 문법 · 독해 · 청해 · 답안지 · 정답과 청해 스크립트").FontSize(11);
             c.Item().PaddingTop(4).AlignCenter().Text("청해 음성 QR 수록").FontSize(11);
             c.Item().PaddingTop(60, Unit.Millimetre).AlignCenter().Text("ssayuza일본어").FontSize(14).Bold();
@@ -974,7 +1007,7 @@ static class Book
         KrPage(d, "이 책의 구성과 사용법", c =>
         {
             c.Item().Text("이 책의 구성과 사용법").FontSize(18).Bold();
-            c.Item().PaddingTop(14).Text("이 책에는 JLPT N3 모의고사 15회분이 들어 있습니다. 한 회는 실제 시험과 같이 다음 순서로 되어 있습니다.").LineHeight(1.8f);
+            c.Item().PaddingTop(14).Text($"이 책에는 JLPT N3 모의고사 {Range} 5회분이 들어 있습니다(전 3권, 모두 15회). 한 회는 실제 시험과 같이 다음 순서로 되어 있습니다.").LineHeight(1.8f);
             c.Item().PaddingTop(10).Table(tb =>
             {
                 tb.ColumnsDefinition(cd => { cd.RelativeColumn(3); cd.RelativeColumn(2); cd.RelativeColumn(5); });
@@ -1032,12 +1065,24 @@ static class Book
             c.Item().PaddingTop(10).AlignCenter().Text("解答・聴解スクリプト").FontFamily(Min).FontSize(14);
         });
         Blank(d);
-        foreach (var (no, set) in sets)
-            Paper.BookPage(d, $"정답・聴解スクリプト　第{int.Parse(no)}回", null, true, c =>
+        // 2단으로 이어서(회마다 새 쪽 넘김 없음)
+        Paper.BookPage(d, "정답・聴解スクリプト", null, true, c =>
+        {
+            c.Item().MultiColumn(mc =>
             {
-                c.Item().PaddingBottom(4).BorderBottom(1.2f).Text($"第{int.Parse(no)}回　解答・聴解スクリプト").FontFamily(Goth).FontSize(14).Bold();
-                Paper.AnswerBody(c, set, no, false, false);
-            }, Min, 10.5f);
+                mc.Columns(2);
+                mc.Spacing(7, Unit.Millimetre);
+                mc.Content().Column(col =>
+                {
+                    foreach (var (no, set) in sets)
+                    {
+                        col.Item().PaddingTop(6).PaddingBottom(2).BorderBottom(1f)
+                           .Text($"第{int.Parse(no)}回　解答・聴解スクリプト").FontFamily(Goth).FontSize(11).Bold();
+                        Paper.AnswerBody(col, set, no, false, false);
+                    }
+                });
+            });
+        }, Min, 8.5f);
     }
 
     static void Colophon(IDocumentContainer d) =>
@@ -1257,7 +1302,6 @@ static class Audio
         if (p.ExitCode != 0 && exe == "ffmpeg") throw new Exception(err);
     }
 }
-
 
 
 
