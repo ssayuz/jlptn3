@@ -10,7 +10,8 @@ using QuestPDF.Infrastructure;
 QuestPDF.Settings.License = LicenseType.Community;
 foreach (var font in new[] { "yumin.ttf", "yumindb.ttf", "msgothic.ttc", "malgun.ttf", "malgunbd.ttf" })
     QuestPDF.Drawing.FontManager.RegisterFont(File.OpenRead(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), font)));
-var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../.."));
+var root = Environment.GetEnvironmentVariable("JLPT_ROOT") ?? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../.."));
+var outRoot = Environment.GetEnvironmentVariable("JLPT_OUT") ?? root;
 var only = args.Where(a => !a.StartsWith("-")).ToHashSet();
 bool noAudio = args.Contains("--no-audio");
 foreach (var f in Directory.GetFiles(Path.Combine(root, "sets"), "*.json").OrderBy(x => x))
@@ -21,8 +22,8 @@ foreach (var f in Directory.GetFiles(Path.Combine(root, "sets"), "*.json").Order
     Check.Run(set, no);
     if (int.Parse(no) >= 9) Balance.Run(set, no);
     Console.WriteLine($"[{no}] 정답 분포 " + string.Join(" ", Check.AllChoice(set).GroupBy(q => q["a"].I()).OrderBy(g => g.Key).Select(g => $"{g.Key}:{g.Count()}")));
-    var dir = Directory.CreateDirectory(Path.Combine(root, no)).FullName;
-    Paper.Build(set, no, Path.Combine(dir, $"N3模試_第{no}回_問題用紙.pdf"));
+    var dir = Directory.CreateDirectory(Path.Combine(outRoot, no)).FullName;
+    Paper.Build(set, no, dir);
     Paper.BuildAnswers(set, no, Path.Combine(dir, $"N3模試_第{no}回_解答・スクリプト・単語.pdf"));
     if (!noAudio) Audio.Build(set, no, Path.Combine(dir, $"N3模試_第{no}回_聴解.mp3"), Path.Combine(root, ".cache"));
     Console.WriteLine($"[{no}] done");
@@ -133,59 +134,104 @@ static class Paper
         }
     }
 
+    // ── 레이아웃: JLPT 공식 문제집 느낌(B5, 바깥쪽 회색 영역 탭, 머리글/쪽번호, 넉넉한 여백) ──
+    static readonly PageSize B5J = new(182, 257, Unit.Millimetre);
+    const string TabGray = "#8A8A8A";
+
     static void Num(IContainer c, string n) =>
         c.Width(9, Unit.Millimetre).Height(6, Unit.Millimetre).Border(0.8f).AlignCenter().AlignMiddle()
-         .Text(n).FontFamily(Goth).FontSize(10);
+         .Text(n).FontFamily(Goth).FontSize(10).Bold();
 
     static void Options(ColumnDescriptor col, string[] o)
     {
         int max = o.Max(x => x.Length);
-        int cols = max <= 7 ? 4 : max <= 16 ? 2 : 1;
-        col.Item().PaddingLeft(12, Unit.Millimetre).PaddingTop(2).PaddingBottom(6).Table(tb =>
+        int cols = max <= 5 ? 4 : max <= 12 ? 2 : 1;
+        col.Item().PaddingLeft(13, Unit.Millimetre).PaddingTop(3).PaddingBottom(12).Table(tb =>
         {
             tb.ColumnsDefinition(cd => { for (int i = 0; i < cols; i++) cd.RelativeColumn(); });
             for (int i = 0; i < o.Length; i++)
             {
                 var opt = o[i];
-                tb.Cell().PaddingBottom(2).Text(t => { t.Span($"{i + 1}  ").FontFamily(Goth); Rich(t, opt); });
+                tb.Cell().PaddingBottom(4).PaddingRight(6).Text(t => { t.Span($"{i + 1}　").FontFamily(Goth); Rich(t, opt); });
             }
         });
     }
 
     static void Question(ColumnDescriptor col, string n, string q, string[] o)
     {
-        col.Item().Row(r =>
+        col.Item().ShowEntire().Column(c =>
         {
-            r.ConstantItem(12, Unit.Millimetre).Element(c => Num(c, n));
-            r.RelativeItem().PaddingTop(1).Text(t => Rich(t, q));
+            c.Item().Row(r =>
+            {
+                r.ConstantItem(13, Unit.Millimetre).Element(x => Num(x, n));
+                r.RelativeItem().PaddingTop(1).Text(t => Rich(t, q));
+            });
+            Options(c, o);
         });
-        Options(col, o);
     }
 
+    // 問題 머리 줄: 굵은 고딕 "問題１" + 지시문
     static void Instr(ColumnDescriptor col, string label, string text) =>
-        col.Item().PaddingTop(6).PaddingBottom(8).Text(t =>
+        col.Item().PaddingTop(4).PaddingBottom(14).Text(t =>
         {
-            t.Span(label + "　").FontFamily(Goth).Bold();
+            t.DefaultTextStyle(x => x.FontFamily(Goth).FontSize(11.5f).LineHeight(1.55f));
+            t.Span(label + "　").Bold().FontSize(13);
             t.Span(text);
         });
 
+    // 청해용 큰 머리글
+    static void BigHead(ColumnDescriptor col, string label, string text)
+    {
+        col.Item().Text(label).FontFamily(Goth).FontSize(24).Bold();
+        col.Item().PaddingTop(4).PaddingBottom(16).Text(text).FontFamily(Goth).FontSize(11.5f).LineHeight(1.6f);
+    }
+
     static void Boxed(ColumnDescriptor col, string text) =>
-        col.Item().PaddingVertical(4).Border(0.8f).Padding(8).Text(t => { t.DefaultTextStyle(x => x.LineHeight(1.6f)); Rich(t, text); });
+        col.Item().PaddingVertical(6).Border(0.8f).PaddingVertical(10).PaddingHorizontal(12)
+           .Text(t => { t.DefaultTextStyle(x => x.LineHeight(1.75f)); Rich(t, text); });
 
     static void Passage(ColumnDescriptor col, string text) =>
-        col.Item().PaddingVertical(4).PaddingHorizontal(4).Text(t => { t.DefaultTextStyle(x => x.LineHeight(1.7f)); Rich(t, text); });
+        col.Item().PaddingTop(4).PaddingBottom(10).PaddingHorizontal(4)
+           .Text(t => { t.DefaultTextStyle(x => x.LineHeight(1.9f)); Rich(t, text); });
 
-    static void Section(IDocumentContainer d, string head, Action<ColumnDescriptor> body)
+    static void Section(IDocumentContainer d, string head, string tab, Action<ColumnDescriptor> body)
     {
         d.Page(p =>
         {
-            p.Size(PageSizes.A4);
-            p.MarginHorizontal(18, Unit.Millimetre);
-            p.MarginVertical(14, Unit.Millimetre);
-            p.DefaultTextStyle(x => x.FontFamily(Min, Ko).FontSize(11).LineHeight(1.45f));
-            p.Header().PaddingBottom(6).BorderBottom(0.6f).AlignCenter().Text(head).FontFamily(Goth).FontSize(9);
-            p.Content().PaddingTop(6).Column(body);
-            p.Footer().AlignCenter().Text(t => { t.Span("– "); t.CurrentPageNumber(); t.Span(" –"); });
+            p.Size(B5J);
+            p.MarginLeft(17, Unit.Millimetre);
+            p.MarginRight(21, Unit.Millimetre);
+            p.MarginTop(11, Unit.Millimetre);
+            p.MarginBottom(10, Unit.Millimetre);
+            p.DefaultTextStyle(x => x.FontFamily(Min, Ko).FontSize(11.5f).LineHeight(1.6f));
+            // 오른쪽 가장자리 회색 탭(세로 글씨)
+            p.Foreground().AlignRight().AlignMiddle().Width(9, Unit.Millimetre).Height(32, Unit.Millimetre)
+             .Background(TabGray).AlignCenter().AlignMiddle()
+             .Text(string.Join("\n", tab.ToCharArray())).FontFamily(Goth).FontSize(11.5f).FontColor(Colors.White).LineHeight(1.25f);
+            p.Header().PaddingBottom(10).AlignRight().Text(t =>
+            {
+                t.DefaultTextStyle(x => x.FontFamily(Goth).FontSize(8.5f).FontColor(Colors.Grey.Darken2));
+                t.Span(head + " − ");
+                t.CurrentPageNumber();
+            });
+            p.Content().Column(body);
+            p.Footer().AlignRight().Width(24, Unit.Millimetre).BorderTop(0.6f).PaddingTop(2).AlignRight()
+             .Text(t => { t.DefaultTextStyle(x => x.FontFamily(Goth).FontSize(10).Italic()); t.CurrentPageNumber(); });
+        });
+    }
+
+    // 영역 첫머리 제목(단독 PDF에서도 어느 회차·영역인지 보이도록)
+    static void Title(ColumnDescriptor col, string no, string name, string time)
+    {
+        col.Item().PaddingBottom(14).BorderBottom(1.2f).PaddingBottom(4).Row(r =>
+        {
+            r.RelativeItem().Text(t =>
+            {
+                t.DefaultTextStyle(x => x.FontFamily(Goth));
+                t.Span($"N3 模擬試験 第{int.Parse(no)}回　").FontSize(10);
+                t.Span(name).FontSize(15).Bold();
+            });
+            r.AutoItem().AlignBottom().Text(time).FontFamily(Goth).FontSize(10);
         });
     }
 
@@ -193,152 +239,215 @@ static class Paper
     {
         d.Page(p =>
         {
-            p.Size(PageSizes.A4);
-            p.Margin(20, Unit.Millimetre);
+            p.Size(B5J);
+            p.Margin(16, Unit.Millimetre);
             p.DefaultTextStyle(x => x.FontFamily(Goth, Ko));
             p.Content().Column(c =>
             {
-                c.Item().PaddingTop(30).AlignCenter().Text($"日本語能力試験 模擬試験　第{int.Parse(no)}回").FontSize(26).Bold();
-                c.Item().PaddingTop(40).AlignCenter().Text("N3").FontSize(110).Bold();
-                c.Item().PaddingTop(20).AlignCenter().Text("言語知識（文字・語彙・文法）・読解・聴解").FontSize(17).Bold();
-                c.Item().AlignCenter().Text("Language Knowledge (Vocabulary / Grammar)・Reading・Listening").FontSize(10);
-                c.Item().PaddingTop(10).AlignCenter().Text("（140分）").FontSize(18).Bold();
-                c.Item().PaddingTop(30).Border(1).Padding(14).Column(n =>
+                c.Item().PaddingTop(16).AlignCenter().Text($"日本語能力試験 模擬試験　第{int.Parse(no)}回").FontSize(21).Bold();
+                c.Item().PaddingTop(26).AlignCenter().Text("N3").FontSize(92).Bold();
+                c.Item().PaddingTop(14).AlignCenter().Text("言語知識（文字・語彙・文法）・読解・聴解").FontSize(14).Bold();
+                c.Item().AlignCenter().Text("Language Knowledge (Vocabulary / Grammar)・Reading・Listening").FontSize(8.5f);
+                c.Item().PaddingTop(8).AlignCenter().Text("（140分）").FontSize(15).Bold();
+                c.Item().PaddingTop(22).Border(1).Padding(12).Column(n =>
                 {
-                    n.Item().AlignCenter().Text("注　意").FontSize(16);
-                    n.Item().AlignCenter().PaddingBottom(8).Text("Notes").FontSize(12);
+                    n.Item().AlignCenter().Text("注　意").FontSize(14);
+                    n.Item().AlignCenter().PaddingBottom(6).Text("Notes").FontSize(10);
                     foreach (var line in new[]
                     {
                         "1. 試験が始まるまで、この問題用紙を開けないでください。",
-                        "2. この問題用紙を持って帰ることはできません。",
-                        "3. 時間：文字・語彙 30分／文法・読解 70分／聴解 40分",
-                        "4. 問題には解答番号の 1、2、3 … が付いています。解答は、解答用紙にある同じ番号のところにマークしてください。",
-                        "5. この模擬試験は学習用に新しく作成したもので、実際の試験問題ではありません。",
-                    }) n.Item().PaddingBottom(4).Text(line).FontFamily(Min, Ko).FontSize(11);
+                        "2. 時間：文字・語彙 30分／文法・読解 70分／聴解 40分",
+                        "3. 問題には解答番号の 1、2、3 … が付いています。解答は、解答用紙にある同じ番号のところにマークしてください。",
+                        "4. この模擬試験は学習用に新しく作成したもので、実際の試験問題ではありません。",
+                    }) n.Item().PaddingBottom(4).Text(line).FontFamily(Min, Ko).FontSize(10);
                 });
-                c.Item().PaddingTop(24).Row(r =>
-                {
-                    r.RelativeItem().Border(0.8f).Padding(8).Text("受験番号  Examinee Registration Number").FontSize(9);
-                });
-                c.Item().PaddingTop(6).Row(r =>
-                {
-                    r.RelativeItem().Border(0.8f).Padding(8).Text("名前  Name").FontSize(9);
-                });
+                c.Item().PaddingTop(18).Border(0.8f).Padding(7).Text("受験番号  Examinee Registration Number").FontSize(8.5f);
+                c.Item().PaddingTop(5).Border(0.8f).Padding(7).Text("名前  Name").FontSize(8.5f);
             });
         });
     }
 
-    public static void Build(JsonNode s, string no, string path)
+    // ── 영역별 본문 ──
+    static void Moji(IDocumentContainer d, JsonNode s, string no)
     {
-        var m = s["moji"]!; var b = s["bunpo"]!; var dk = s["dokkai"]!; var ck = s["chokai"]!;
-        string H(string part) => $"N3 模擬試験 第{int.Parse(no)}回・{part}";
+        var m = s["moji"]!;
+        Section(d, "言語知識（文字・語彙）", "文字語彙", col =>
+        {
+            Title(col, no, "言語知識（文字・語彙）", "30分");
+            int n = 1;
+            Instr(col, "問題１", "＿＿＿のことばの読み方として最もよいものを、１・２・３・４から一つえらびなさい。");
+            foreach (var q in m["p1"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
+            col.Item().PageBreak();
+            Instr(col, "問題２", "＿＿＿のことばを漢字で書くとき、最もよいものを、１・２・３・４から一つえらびなさい。");
+            foreach (var q in m["p2"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
+            col.Item().PageBreak();
+            Instr(col, "問題３", "（　　）に入れるのに最もよいものを、１・２・３・４から一つえらびなさい。");
+            foreach (var q in m["p3"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
+            col.Item().PageBreak();
+            Instr(col, "問題４", "＿＿＿に意味が最も近いものを、１・２・３・４から一つえらびなさい。");
+            foreach (var q in m["p4"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
+            col.Item().PageBreak();
+            Instr(col, "問題５", "つぎのことばの使い方として最もよいものを、１・２・３・４から一つえらびなさい。");
+            foreach (var q in m["p5"].A())
+            {
+                var k = n++;
+                col.Item().ShowEntire().Column(c =>
+                {
+                    c.Item().Row(r =>
+                    {
+                        r.ConstantItem(13, Unit.Millimetre).Element(x => Num(x, $"{k}"));
+                        r.RelativeItem().Text(q["w"].S()).FontSize(14).Bold();
+                    });
+                    Options(c, q["o"].Strs());
+                });
+            }
+        });
+    }
+
+    static int Bunpo(IDocumentContainer d, JsonNode s, string no)
+    {
+        var b = s["bunpo"]!;
+        int n = 1;
+        Section(d, "言語知識（文法）", "文法", col =>
+        {
+            Title(col, no, "言語知識（文法）", "文法・読解 70分");
+            Instr(col, "問題１", "つぎの文の（　　）に入れるのに最もよいものを、１・２・３・４から一つえらびなさい。");
+            foreach (var q in b["p1"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
+            col.Item().PageBreak();
+            Instr(col, "問題２", "つぎの文の　★　に入る最もよいものを、１・２・３・４から一つえらびなさい。");
+            StarExample(col);
+            foreach (var q in b["p2"].A())
+            {
+                int star = q["star"].I();
+                var blanks = string.Join("　", Enumerable.Range(1, 4).Select(i => i == star ? "＿＿★＿＿" : "＿＿＿＿"));
+                Question(col, $"{n++}", $"{q["pre"].S()}　{blanks}　{q["post"].S()}", q["o"].Strs());
+            }
+            col.Item().PageBreak();
+            var p3 = b["p3"]!;
+            Instr(col, "問題３", $"つぎの文章を読んで、文章全体の内容を考えて、[{n}]から[{n + 3}]の中に入る最もよいものを、１・２・３・４から一つえらびなさい。".Replace("[", "（").Replace("]", "）"));
+            col.Item().PaddingBottom(6).Text(p3["intro"].S());
+            col.Item().Border(0.8f).PaddingVertical(12).PaddingHorizontal(14).Column(c =>
+            {
+                c.Item().AlignCenter().Text(p3["title"].S()).FontFamily(Goth).FontSize(13).Bold();
+                c.Item().AlignRight().Text(p3["author"].S());
+                c.Item().PaddingTop(6).Text(t => { t.DefaultTextStyle(x => x.LineHeight(1.95f)); Rich(t, p3["text"].S()); });
+            });
+            col.Item().PageBreak();
+            foreach (var q in p3["items"].A()) Question(col, $"{n++}", "", q["o"].Strs());
+        });
+        return 1 + b["p1"].A().Count() + b["p2"].A().Count() + b["p3"]!["items"].A().Count();
+    }
+
+    // ★ 문제 풀이 예시(자체 예문)
+    static void StarExample(ColumnDescriptor col)
+    {
+        col.Item().PaddingBottom(14).BorderTop(0.6f).BorderBottom(0.6f).PaddingVertical(8).Column(c =>
+        {
+            c.Item().Text("（問題例）").FontFamily(Goth).FontSize(10.5f);
+            c.Item().PaddingLeft(8).Text("あそこで　＿＿＿＿　＿＿＿＿　＿＿★＿＿　＿＿＿＿　人が山田さんです。");
+            c.Item().PaddingLeft(8).Text("1　いる　　2　を　　3　本　　4　読んで");
+            c.Item().PaddingTop(6).Text("（解答のしかた）").FontFamily(Goth).FontSize(10.5f);
+            c.Item().PaddingLeft(8).Text("1．正しい答えはこうなります。").FontFamily(Goth).FontSize(10.5f);
+            c.Item().PaddingLeft(16).PaddingVertical(4).Border(0.6f).Padding(6).Column(x =>
+            {
+                x.Item().Text("あそこで　＿＿＿＿　＿＿＿＿　＿＿★＿＿　＿＿＿＿　人が山田さんです。");
+                x.Item().PaddingLeft(48).Text("3　本　　2　を　　4　読んで　1　いる");
+            });
+            c.Item().PaddingLeft(8).Text("2．★ に入る番号を解答用紙にマークします。　（例）①　②　③　●").FontFamily(Goth).FontSize(10.5f);
+        });
+    }
+
+    static void Dokkai(IDocumentContainer d, JsonNode s, string no, int n)
+    {
+        var dk = s["dokkai"]!;
+        Section(d, "読解", "読解", col =>
+        {
+            Title(col, no, "読解", "文法・読解 70分");
+            Instr(col, "問題４", "つぎの（１）から（４）の文章を読んで、質問に答えなさい。答えは、１・２・３・４から最もよいものを一つえらびなさい。");
+            int k = 1;
+            foreach (var t in dk["p4"].A())
+            {
+                if (k > 1) col.Item().PageBreak();
+                col.Item().PaddingTop(2).Text($"（{k++}）").FontFamily(Goth).Bold();
+                if (t["lead"] != null) col.Item().PaddingTop(2).Text(t["lead"].S());
+                if (t["box"] != null) Boxed(col, t["box"].S());
+                if (t["text"] != null) Passage(col, t["text"].S());
+                col.Item().PaddingTop(6);
+                Question(col, $"{n++}", t["q"].S(), t["o"].Strs());
+            }
+            col.Item().PageBreak();
+            Instr(col, "問題５", "つぎの（１）と（２）の文章を読んで、質問に答えなさい。答えは、１・２・３・４から最もよいものを一つえらびなさい。");
+            k = 1;
+            foreach (var t in dk["p5"].A())
+            {
+                if (k > 1) col.Item().PageBreak();
+                col.Item().Text($"（{k++}）").FontFamily(Goth).Bold();
+                Passage(col, t["text"].S());
+                foreach (var q in t["qs"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
+            }
+            col.Item().PageBreak();
+            Instr(col, "問題６", "つぎの文章を読んで、質問に答えなさい。答えは、１・２・３・４から最もよいものを一つえらびなさい。");
+            Passage(col, dk["p6"]!["text"].S());
+            foreach (var q in dk["p6"]!["qs"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
+            col.Item().PageBreak();
+            var p7 = dk["p7"]!;
+            Instr(col, "問題７", p7["lead"].S() + "答えは、１・２・３・４から最もよいものを一つえらびなさい。");
+            foreach (var q in p7["qs"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
+            Boxed(col, p7["info"].S());
+        });
+    }
+
+    static void Chokai(IDocumentContainer d, JsonNode s, string no)
+    {
+        var ck = s["chokai"]!;
+        Section(d, "聴解", "聴解", col =>
+        {
+            Title(col, no, "聴解", "40分");
+            BigHead(col, "問題１", "問題１では、まず質問を聞いてください。それから話を聞いて、問題用紙の１から４の中から、最もよいものを一つえらんでください。");
+            int i = 1;
+            foreach (var q in ck["p1"].A()) Question(col, $"{i++}番", "", q["o"].Strs());
+            col.Item().PageBreak();
+            BigHead(col, "問題２", "問題２では、まず質問を聞いてください。そのあと、問題用紙を見てください。読む時間があります。それから話を聞いて、問題用紙の１から４の中から、最もよいものを一つえらんでください。");
+            i = 1;
+            foreach (var q in ck["p2"].A()) Question(col, $"{i++}番", "", q["o"].Strs());
+            col.Item().PageBreak();
+            BigHead(col, "問題３", "問題３では、問題用紙に何もいんさつされていません。この問題は、全体としてどんな内容かを聞く問題です。話の前に質問はありません。まず話を聞いてください。それから、質問とせんたくしを聞いて、１から４の中から、最もよいものを一つえらんでください。");
+            col.Item().PaddingTop(6).Text("－メモ－").FontFamily(Goth).FontSize(10);
+            col.Item().PageBreak();
+            BigHead(col, "問題４", "問題４では、えを見ながら質問を聞いてください。やじるし（➡）の人は何と言いますか。１から３の中から、最もよいものを一つえらんでください。");
+            i = 1;
+            foreach (var q in ck["p4"].A())
+            {
+                var k = i++;
+                col.Item().ShowEntire().PaddingBottom(10).Row(r =>
+                {
+                    r.ConstantItem(16, Unit.Millimetre).Element(c => Num(c, $"{k}番"));
+                    r.RelativeItem().Height(42, Unit.Millimetre).Svg(Scene.Svg(q["scene"]));
+                });
+            }
+            col.Item().PageBreak();
+            BigHead(col, "問題５", "問題５では、問題用紙に何もいんさつされていません。まず文を聞いてください。それから、そのへんじを聞いて、１から３の中から、最もよいものを一つえらんでください。");
+            col.Item().PaddingTop(6).Text("－メモ－").FontFamily(Goth).FontSize(10);
+        });
+    }
+
+    // dir에 전체 문제지 + 영역별 4개 PDF를 만든다.
+    public static void Build(JsonNode s, string no, string dir)
+    {
+        string F(string part) => Path.Combine(dir, $"N3模試_第{no}回_{part}.pdf");
         Document.Create(d =>
         {
             Cover(d, no);
-            Section(d, H("言語知識（文字・語彙）（30分）"), col =>
-            {
-                int n = 1;
-                Instr(col, "問題１", "＿＿＿のことばの読み方として最もよいものを、１・２・３・４から一つえらびなさい。");
-                foreach (var q in m["p1"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
-                Instr(col, "問題２", "＿＿＿のことばを漢字で書くとき、最もよいものを、１・２・３・４から一つえらびなさい。");
-                foreach (var q in m["p2"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
-                Instr(col, "問題３", "（　　）に入れるのに最もよいものを、１・２・３・４から一つえらびなさい。");
-                foreach (var q in m["p3"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
-                Instr(col, "問題４", "＿＿＿に意味が最も近いものを、１・２・３・４から一つえらびなさい。");
-                foreach (var q in m["p4"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
-                Instr(col, "問題５", "つぎのことばの使い方として最もよいものを、１・２・３・４から一つえらびなさい。");
-                foreach (var q in m["p5"].A())
-                {
-                    col.Item().Row(r =>
-                    {
-                        r.ConstantItem(12, Unit.Millimetre).Element(c => Num(c, $"{n++}"));
-                        r.RelativeItem().PaddingTop(1).Text(q["w"].S()).FontSize(13).Bold();
-                    });
-                    Options(col, q["o"].Strs());
-                }
-            });
-            Section(d, H("言語知識（文法）・読解（70分）"), col =>
-            {
-                int n = 1;
-                Instr(col, "問題１", "つぎの文の（　　）に入れるのに最もよいものを、１・２・３・４から一つえらびなさい。");
-                foreach (var q in b["p1"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
-                Instr(col, "問題２", "つぎの文の　★　に入る最もよいものを、１・２・３・４から一つえらびなさい。");
-                foreach (var q in b["p2"].A())
-                {
-                    int star = q["star"].I();
-                    var blanks = string.Join("　", Enumerable.Range(1, 4).Select(i => i == star ? "＿＿★＿＿" : "＿＿＿＿"));
-                    Question(col, $"{n++}", $"{q["pre"].S()}　{blanks}　{q["post"].S()}", q["o"].Strs());
-                }
-                var p3 = b["p3"]!;
-                Instr(col, "問題３", $"つぎの文章を読んで、文章全体の内容を考えて、（{n}）から（{n + 3}）の中に入る最もよいものを、１・２・３・４から一つえらびなさい。");
-                col.Item().PaddingBottom(4).Text(p3["intro"].S());
-                col.Item().Border(0.8f).Padding(10).Column(c =>
-                {
-                    c.Item().AlignCenter().Text(p3["title"].S()).Bold();
-                    c.Item().AlignRight().Text(p3["author"].S());
-                    c.Item().PaddingTop(6).Text(t => { t.DefaultTextStyle(x => x.LineHeight(1.8f)); Rich(t, p3["text"].S()); });
-                });
-                foreach (var q in p3["items"].A()) Question(col, $"{n++}", "", q["o"].Strs());
-
-                col.Item().PageBreak();
-                Instr(col, "問題４", "つぎの（１）から（４）の文章を読んで、質問に答えなさい。答えは、１・２・３・４から最もよいものを一つえらびなさい。");
-                int k = 1;
-                foreach (var t in dk["p4"].A())
-                {
-                    col.Item().PaddingTop(4).Text($"（{k++}）").FontFamily(Goth);
-                    if (t["lead"] != null) col.Item().Text(t["lead"].S());
-                    if (t["box"] != null) Boxed(col, t["box"].S());
-                    if (t["text"] != null) Passage(col, t["text"].S());
-                    Question(col, $"{n++}", t["q"].S(), t["o"].Strs());
-                }
-                col.Item().PageBreak();
-                Instr(col, "問題５", "つぎの（１）と（２）の文章を読んで、質問に答えなさい。答えは、１・２・３・４から最もよいものを一つえらびなさい。");
-                k = 1;
-                foreach (var t in dk["p5"].A())
-                {
-                    col.Item().PaddingTop(4).Text($"（{k++}）").FontFamily(Goth);
-                    Passage(col, t["text"].S());
-                    foreach (var q in t["qs"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
-                }
-                col.Item().PageBreak();
-                Instr(col, "問題６", "つぎの文章を読んで、質問に答えなさい。答えは、１・２・３・４から最もよいものを一つえらびなさい。");
-                Passage(col, dk["p6"]!["text"].S());
-                foreach (var q in dk["p6"]!["qs"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
-                col.Item().PageBreak();
-                var p7 = dk["p7"]!;
-                Instr(col, "問題７", p7["lead"].S() + "答えは、１・２・３・４から最もよいものを一つえらびなさい。");
-                foreach (var q in p7["qs"].A()) Question(col, $"{n++}", q["q"].S(), q["o"].Strs());
-                Boxed(col, p7["info"].S());
-            });
-            Section(d, H("聴解（40分）"), col =>
-            {
-                Instr(col, "問題１", "問題１では、まず質問を聞いてください。それから話を聞いて、問題用紙の１から４の中から、最もよいものを一つえらんでください。");
-                int i = 1;
-                foreach (var q in ck["p1"].A()) Question(col, $"{i++}番", "", q["o"].Strs());
-                col.Item().PageBreak();
-                Instr(col, "問題２", "問題２では、まず質問を聞いてください。そのあと、問題用紙を見てください。読む時間があります。それから話を聞いて、問題用紙の１から４の中から、最もよいものを一つえらんでください。");
-                i = 1;
-                foreach (var q in ck["p2"].A()) Question(col, $"{i++}番", "", q["o"].Strs());
-                col.Item().PageBreak();
-                Instr(col, "問題３", "問題３では、問題用紙に何もいんさつされていません。この問題は、全体としてどんな内容かを聞く問題です。話の前に質問はありません。まず話を聞いてください。それから、質問とせんたくしを聞いて、１から４の中から、最もよいものを一つえらんでください。");
-                col.Item().Height(60).Border(0.5f).Padding(6).Text("－メモ－").FontSize(9);
-                col.Item().PageBreak();
-                Instr(col, "問題４", "問題４では、えを見ながら質問を聞いてください。やじるし（➡）の人は何と言いますか。１から３の中から、最もよいものを一つえらんでください。");
-                i = 1;
-                foreach (var q in ck["p4"].A())
-                {
-                    var n = i++;
-                    col.Item().PaddingTop(6).Row(r =>
-                    {
-                        r.ConstantItem(16, Unit.Millimetre).Element(c => Num(c, $"{n}番"));
-                        r.RelativeItem().Height(48, Unit.Millimetre).Svg(Scene.Svg(q["scene"]));
-                    });
-                }
-                col.Item().PageBreak();
-                Instr(col, "問題５", "問題５では、問題用紙に何もいんさつされていません。まず文を聞いてください。それから、そのへんじを聞いて、１から３の中から、最もよいものを一つえらんでください。");
-                col.Item().Height(60).Border(0.5f).Padding(6).Text("－メモ－").FontSize(9);
-            });
-        }).GeneratePdf(path);
+            Moji(d, s, no);
+            int n = Bunpo(d, s, no);
+            Dokkai(d, s, no, n);
+            Chokai(d, s, no);
+        }).GeneratePdf(F("問題用紙"));
+        Document.Create(d => Moji(d, s, no)).GeneratePdf(F("1_文字・語彙"));
+        int start = 0;
+        Document.Create(d => start = Bunpo(d, s, no)).GeneratePdf(F("2_文法"));
+        Document.Create(d => Dokkai(d, s, no, start)).GeneratePdf(F("3_読解"));
+        Document.Create(d => Chokai(d, s, no)).GeneratePdf(F("4_聴解"));
     }
 
     public static void BuildAnswers(JsonNode s, string no, string path)
