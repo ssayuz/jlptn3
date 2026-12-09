@@ -6,14 +6,27 @@ using System.Text.Json.Nodes;
 using QuestPDF.Fluent;
 using QuestPDF.Helpers;
 using QuestPDF.Infrastructure;
+using QuestPDF.Elements;
 
 QuestPDF.Settings.License = LicenseType.Community;
+QuestPDF.Settings.EnableDetailedLayoutErrors = Environment.GetEnvironmentVariable("JLPT_DEBUG") != null;
 foreach (var font in new[] { "yumin.ttf", "yumindb.ttf", "msgothic.ttc", "malgun.ttf", "malgunbd.ttf" })
-    QuestPDF.Drawing.FontManager.RegisterFont(File.OpenRead(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), font)));
+    QuestPDF.Drawing.FontManager.RegisterFontFromStream(File.OpenRead(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), font)));
+// 책용 글꼴: 한국어 본문 Noto Serif KR, 표지 Gmarket Sans (없으면 건너뜀)
+foreach (var fp in new[]
+{
+    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "ssayuz-factory", "fonts", "NotoSerifKR-Regular.ttf"),
+    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "ssayuz-factory", "fonts", "NotoSerifKR-Bold.ttf"),
+    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Windows", "Fonts", "GmarketSansTTFLight.ttf"),
+    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Windows", "Fonts", "GmarketSansTTFMedium.ttf"),
+    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Windows", "Fonts", "GmarketSansTTFBold.ttf"),
+})
+    if (File.Exists(fp)) QuestPDF.Drawing.FontManager.RegisterFontFromStream(File.OpenRead(fp));
 var root = Environment.GetEnvironmentVariable("JLPT_ROOT") ?? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../.."));
 var outRoot = Environment.GetEnvironmentVariable("JLPT_OUT") ?? root;
 var only = args.Where(a => !a.StartsWith("-")).ToHashSet();
 bool noAudio = args.Contains("--no-audio");
+var loaded = new List<(string no, JsonNode set)>();
 foreach (var f in Directory.GetFiles(Path.Combine(root, "sets"), "*.json").OrderBy(x => x))
 {
     var no = Path.GetFileNameWithoutExtension(f);
@@ -21,9 +34,20 @@ foreach (var f in Directory.GetFiles(Path.Combine(root, "sets"), "*.json").Order
     var set = JsonNode.Parse(File.ReadAllText(f))!;
     Check.Run(set, no);
     if (int.Parse(no) >= 9) Balance.Run(set, no);
+    loaded.Add((no, set));
+}
+if (args.Contains("--book"))
+{
+    // 15회 전체를 한 권으로: book/ 에 내지·표지 PDF
+    Book.Build(loaded, Directory.CreateDirectory(Path.Combine(outRoot, "book")).FullName);
+    return;
+}
+foreach (var (no, set) in loaded)
+{
     Console.WriteLine($"[{no}] 정답 분포 " + string.Join(" ", Check.AllChoice(set).GroupBy(q => q["a"].I()).OrderBy(g => g.Key).Select(g => $"{g.Key}:{g.Count()}")));
     var dir = Directory.CreateDirectory(Path.Combine(outRoot, no)).FullName;
     Paper.Build(set, no, dir);
+    Paper.BuildSheet(set, no, Path.Combine(dir, $"N3模試_第{no}回_解答用紙.pdf"));
     Paper.BuildAnswers(set, no, Path.Combine(dir, $"N3模試_第{no}回_解答・スクリプト・単語.pdf"));
     if (!noAudio) Audio.Build(set, no, Path.Combine(dir, $"N3模試_第{no}回_聴解.mp3"), Path.Combine(root, ".cache"));
     Console.WriteLine($"[{no}] done");
@@ -134,9 +158,42 @@ static class Paper
         }
     }
 
-    // ── 레이아웃: JLPT 공식 문제집 느낌(B5, 바깥쪽 회색 영역 탭, 머리글/쪽번호, 넉넉한 여백) ──
-    static readonly PageSize B5J = new(182, 257, Unit.Millimetre);
+    // ── 레이아웃: JLPT 공식 문제집 느낌(A4, 바깥쪽 회색 영역 탭, 머리글/쪽번호, 넉넉한 여백) ──
+    static readonly PageSize PaperSize = PageSizes.A4;
     const string TabGray = "#8A8A8A";
+    static readonly string[] TabOrder = ["文字語彙", "文法", "読解", "聴解"];
+
+    // 책 쪽 장식: 바깥쪽 회색 탭(도련까지), 머리글, 쪽번호. 홀수 쪽=오른쪽 면.
+    public sealed class Chrome(string head, string? tab, bool folio) : IDynamicComponent
+    {
+        public DynamicComponentComposeResult Compose(DynamicContext ctx)
+        {
+            bool recto = ctx.PageNumber % 2 == 1;
+            var size = ctx.AvailableSize;
+            IContainer Out(IContainer x) => recto ? x.AlignRight() : x.AlignLeft();
+            var el = ctx.CreateElement(c => c.Width(size.Width).Height(size.Height).Layers(l =>
+            {
+                l.PrimaryLayer();
+                if (head.Length > 0)
+                    Out(l.Layer().PaddingTop(16, Unit.Millimetre).PaddingHorizontal(28, Unit.Millimetre))
+                        .Text(head).FontFamily(Goth, Ko).FontSize(8.5f).FontColor(Colors.Grey.Darken2);
+                if (folio)
+                    Out(l.Layer().PaddingBottom(16, Unit.Millimetre).PaddingHorizontal(28, Unit.Millimetre).AlignBottom())
+                        .Text(ctx.PageNumber.ToString()).FontFamily(Goth).FontSize(10);
+                if (tab != null)
+                {
+                    int idx = Math.Max(0, Array.IndexOf(TabOrder, tab));
+                    // 탭 20mm(도련 3 + 보이는 부분 17). 글자는 재단선에서 12mm 이상 안쪽.
+                    var box = Out(l.Layer().PaddingTop(45 + idx * 50, Unit.Millimetre))
+                        .Width(20, Unit.Millimetre).Height(40, Unit.Millimetre).Background(TabGray);
+                    (recto ? box.PaddingLeft(0.8f, Unit.Millimetre).AlignLeft() : box.PaddingRight(0.8f, Unit.Millimetre).AlignRight())
+                        .AlignMiddle().Text(string.Join("\n", tab.ToCharArray()))
+                        .FontFamily(Goth).FontSize(11).FontColor(Colors.White).LineHeight(1.2f);
+                }
+            }));
+            return new DynamicComponentComposeResult { Content = el, HasMoreContent = false };
+        }
+    }
 
     static void Num(IContainer c, string n) =>
         c.Width(9, Unit.Millimetre).Height(6, Unit.Millimetre).Border(0.8f).AlignCenter().AlignMiddle()
@@ -145,7 +202,7 @@ static class Paper
     static void Options(ColumnDescriptor col, string[] o)
     {
         int max = o.Max(x => x.Length);
-        int cols = max <= 5 ? 4 : max <= 12 ? 2 : 1;
+        int cols = max <= 6 ? 4 : max <= 15 ? 2 : 1;
         col.Item().PaddingLeft(13, Unit.Millimetre).PaddingTop(3).PaddingBottom(12).Table(tb =>
         {
             tb.ColumnsDefinition(cd => { for (int i = 0; i < cols; i++) cd.RelativeColumn(); });
@@ -194,18 +251,39 @@ static class Paper
         col.Item().PaddingTop(4).PaddingBottom(10).PaddingHorizontal(4)
            .Text(t => { t.DefaultTextStyle(x => x.LineHeight(1.9f)); Rich(t, text); });
 
-    static void Section(IDocumentContainer d, string head, string tab, Action<ColumnDescriptor> body)
+    // 책 모드: 재단 A4(210×297) + 사방 도련 3mm = 216×303. 탭은 바깥쪽 가장자리까지(도련), 글자는 재단선에서 10mm 이상 안쪽.
+    public static bool BookMode;
+    public static string BookNo = "";
+    public static readonly PageSize A4Bleed = new(216, 303, Unit.Millimetre);
+
+    public static void BookPage(IDocumentContainer d, string head, string? tab, bool folio, Action<ColumnDescriptor> body,
+                                string font = Min, float size = 11.5f)
     {
         d.Page(p =>
         {
-            p.Size(B5J);
-            p.MarginLeft(17, Unit.Millimetre);
-            p.MarginRight(21, Unit.Millimetre);
-            p.MarginTop(11, Unit.Millimetre);
-            p.MarginBottom(10, Unit.Millimetre);
-            p.DefaultTextStyle(x => x.FontFamily(Min, Ko).FontSize(11.5f).LineHeight(1.6f));
+            p.Size(A4Bleed);
+            p.MarginHorizontal(28, Unit.Millimetre);   // 재단선에서 25mm
+            p.MarginTop(25, Unit.Millimetre);
+            p.MarginBottom(25, Unit.Millimetre);
+            p.DefaultTextStyle(x => x.FontFamily(font, Min, Ko).FontSize(size).LineHeight(1.6f));
+            p.Foreground().Dynamic(new Chrome(head, tab, folio));
+            p.Content().Column(body);
+        });
+    }
+
+    static void Section(IDocumentContainer d, string head, string tab, Action<ColumnDescriptor> body)
+    {
+        if (BookMode) { BookPage(d, $"第{int.Parse(BookNo)}回　{head}", tab, true, body); return; }
+        d.Page(p =>
+        {
+            p.Size(PaperSize);
+            p.MarginLeft(20, Unit.Millimetre);
+            p.MarginRight(24, Unit.Millimetre);
+            p.MarginTop(14, Unit.Millimetre);
+            p.MarginBottom(13, Unit.Millimetre);
+            p.DefaultTextStyle(x => x.FontFamily(Min, Ko).FontSize(12).LineHeight(1.6f));
             // 오른쪽 가장자리 회색 탭(세로 글씨)
-            p.Foreground().AlignRight().AlignMiddle().Width(9, Unit.Millimetre).Height(32, Unit.Millimetre)
+            p.Foreground().AlignRight().AlignMiddle().Width(10, Unit.Millimetre).Height(36, Unit.Millimetre)
              .Background(TabGray).AlignCenter().AlignMiddle()
              .Text(string.Join("\n", tab.ToCharArray())).FontFamily(Goth).FontSize(11.5f).FontColor(Colors.White).LineHeight(1.25f);
             p.Header().PaddingBottom(10).AlignRight().Text(t =>
@@ -235,11 +313,44 @@ static class Paper
         });
     }
 
-    static void Cover(IDocumentContainer d, string no)
+    public static void Cover(IDocumentContainer d, string no)
     {
+        if (BookMode)
+        {
+            // 책: 회차 표지(오른쪽 면) + 청해 음성 QR
+            BookPage(d, "", null, false, c =>
+            {
+                c.Item().Section($"set{no}").Text($"日本語能力試験 模擬試験　第{int.Parse(no)}回").FontFamily(Goth).FontSize(19).Bold().AlignCenter();
+                c.Item().PaddingTop(18).AlignCenter().Text("N3").FontFamily(Goth).FontSize(84).Bold();
+                c.Item().PaddingTop(8).AlignCenter().Text("言語知識（文字・語彙・文法）・読解・聴解").FontFamily(Goth).FontSize(13).Bold();
+                c.Item().PaddingTop(4).AlignCenter().Text("（140分）").FontFamily(Goth).FontSize(13);
+                c.Item().PaddingTop(16).Border(1).Padding(10).Column(n =>
+                {
+                    n.Item().AlignCenter().PaddingBottom(4).Text("注　意").FontFamily(Goth).FontSize(13);
+                    foreach (var line in new[]
+                    {
+                        "1. 時間：文字・語彙 30分／文法・読解 70分／聴解 40分",
+                        "2. 解答は、この回のあとにある解答用紙にマークしてください。",
+                        "3. この模擬試験は学習用に新しく作成したもので、実際の試験問題ではありません。",
+                    }) n.Item().PaddingBottom(3).Text(line).FontSize(10);
+                });
+                c.Item().PaddingTop(16).AlignCenter().Row(r =>
+                {
+                    r.ConstantItem(26, Unit.Millimetre).Height(26, Unit.Millimetre).Svg(Qr.Svg(Qr.AudioUrl(no)));
+                    r.ConstantItem(5, Unit.Millimetre);
+                    r.AutoItem().AlignMiddle().Column(q =>
+                    {
+                        q.Item().Text("聴解音声  청해 음성").FontFamily(Goth).FontSize(11).Bold();
+                        q.Item().Text("QR을 찍으면 이 회의 MP3가 바로 재생됩니다.").FontFamily("Noto Serif KR").FontSize(9);
+                        q.Item().Text("github.com/ssayuz/jlptn3").FontFamily(Goth).FontSize(9);
+                    });
+                });
+            });
+            return;
+        }
         d.Page(p =>
         {
-            p.Size(B5J);
+            p.Size(PaperSize);
             p.Margin(16, Unit.Millimetre);
             p.DefaultTextStyle(x => x.FontFamily(Goth, Ko));
             p.Content().Column(c =>
@@ -268,7 +379,7 @@ static class Paper
     }
 
     // ── 영역별 본문 ──
-    static void Moji(IDocumentContainer d, JsonNode s, string no)
+    public static void Moji(IDocumentContainer d, JsonNode s, string no)
     {
         var m = s["moji"]!;
         Section(d, "言語知識（文字・語彙）", "文字語彙", col =>
@@ -304,7 +415,7 @@ static class Paper
         });
     }
 
-    static int Bunpo(IDocumentContainer d, JsonNode s, string no)
+    public static int Bunpo(IDocumentContainer d, JsonNode s, string no)
     {
         var b = s["bunpo"]!;
         int n = 1;
@@ -357,7 +468,7 @@ static class Paper
         });
     }
 
-    static void Dokkai(IDocumentContainer d, JsonNode s, string no, int n)
+    public static void Dokkai(IDocumentContainer d, JsonNode s, string no, int n)
     {
         var dk = s["dokkai"]!;
         Section(d, "読解", "読解", col =>
@@ -397,7 +508,7 @@ static class Paper
         });
     }
 
-    static void Chokai(IDocumentContainer d, JsonNode s, string no)
+    public static void Chokai(IDocumentContainer d, JsonNode s, string no)
     {
         var ck = s["chokai"]!;
         Section(d, "聴解", "聴解", col =>
@@ -450,9 +561,238 @@ static class Paper
         Document.Create(d => Chokai(d, s, no)).GeneratePdf(F("4_聴解"));
     }
 
+    // ── 解答用紙: 실제 시험 같은 A4 가로 OMR 시트(수험번호 마킹, 생년월일, 로마자 이름, 타원 버블). 회마다 3장 ──
+    //    단독 PDF는 A4 가로, 책에서는 A4 세로 쪽에 90° 돌려 넣는다. 그리는 영역은 둘 다 273×186mm.
+    static (string label, int count, int opts)[] G(params (string, int, int)[] g) => g;
+
+    public static void Sheet(IDocumentContainer d, JsonNode s, string no)
+    {
+        var m = s["moji"]!; var b = s["bunpo"]!; var dk = s["dokkai"]!; var ck = s["chokai"]!;
+        int C(JsonNode? n) => n.A().Count();
+        Omr(d, no, "げんごちしき（もじ・ごい）", "言語知識（文字・語彙）",
+            G(("問題１", C(m["p1"]), 4), ("問題２", C(m["p2"]), 4), ("問題３", C(m["p3"]), 4), ("問題４", C(m["p4"]), 4), ("問題５", C(m["p5"]), 4)), false);
+        Omr(d, no, "げんごちしき（ぶんぽう）・どっかい", "言語知識（文法）・読解",
+            G(("問題１", C(b["p1"]), 4), ("問題２", C(b["p2"]), 4), ("問題３", C(b["p3"]!["items"]), 4),
+              ("問題４", C(dk["p4"]), 4), ("問題５", dk["p5"].A().Sum(t => C(t["qs"])), 4), ("問題６", C(dk["p6"]!["qs"]), 4), ("問題７", C(dk["p7"]!["qs"]), 4)), false);
+        Omr(d, no, "ちょうかい", "聴解",
+            G(("問題１", C(ck["p1"]), 4), ("問題２", C(ck["p2"]), 4), ("問題３", C(ck["p3"]), 4), ("問題４", C(ck["p4"]), 3), ("問題５", C(ck["p5"]), 3)), true);
+    }
+
+    const float RowH = 5.2f, ColMaxH = 130, GroupW = 44;   // mm
+
+    // 타원 버블(안에 숫자). filled=마크된 예시
+    static void Bub(IContainer c, string digit, float w = 5.6f, float h = 3.5f, bool filled = false)
+    {
+        var box = c.Width(w, Unit.Millimetre).Height(h, Unit.Millimetre).CornerRadius(h * 1.4f).Border(0.6f);
+        if (filled) box.Background(Colors.Black);
+        else box.AlignCenter().AlignMiddle().Text(digit).FontFamily(Goth).FontSize(6).LineHeight(1f);
+    }
+
+    static void Omr(IDocumentContainer d, string no, string kana, string kanji, (string label, int count, int opts)[] groups, bool listening)
+    {
+        // 문제 묶음을 단에 차례로 채운다(묶음은 나누지 않음)
+        int Rows((string label, int count, int opts) g) => g.count + 1 + (listening ? 1 : 0);
+        var cols = new List<List<int>> { new() };
+        float used = 0;
+        for (int i = 0; i < groups.Length; i++)
+        {
+            float h = Rows(groups[i]) * RowH + 3.2f;   // 줄 + 아래 여백·테두리
+            if (used > 0 && used + h > ColMaxH) { cols.Add([]); used = 0; }
+            cols[^1].Add(i); used += h;
+        }
+        // 문항 번호: 청해는 문제마다 1부터, 나머지는 이어서
+        var starts = new int[groups.Length];
+        for (int i = 0, n = 1; i < groups.Length; i++) { starts[i] = listening ? 1 : n; n += groups[i].count; }
+
+        void Body(IContainer root) => root.Width(272, Unit.Millimetre).Height(185, Unit.Millimetre).Column(c =>
+        {
+            c.Item().Height(30, Unit.Millimetre).Row(r =>
+            {
+                r.RelativeItem().Column(t =>
+                {
+                    t.Item().Text($"にほんごのうりょくしけん　かいとうようし　（模擬試験　第{int.Parse(no)}回）").FontFamily(Goth).FontSize(8.5f).LineHeight(1.2f);
+                    t.Item().PaddingTop(2).Row(x =>
+                    {
+                        x.AutoItem().AlignBottom().Text("N3").FontFamily(Goth).FontSize(34).Bold().LineHeight(1f);
+                        x.ConstantItem(4, Unit.Millimetre);
+                        x.AutoItem().AlignBottom().Column(k =>
+                        {
+                            k.Item().Text(kanji).FontFamily(Goth).FontSize(8).LineHeight(1.2f);
+                            k.Item().Text(kana).FontFamily(Goth).FontSize(15).Bold().LineHeight(1.2f);
+                        });
+                    });
+                });
+                r.ConstantItem(128, Unit.Millimetre).Element(Notes);
+            });
+            c.Item().PaddingTop(3).Row(r =>
+            {
+                r.ConstantItem(60, Unit.Millimetre).Column(left =>
+                {
+                    IdGrid(left);
+                    left.Item().Height(4, Unit.Millimetre);
+                    Dob(left);
+                });
+                r.ConstantItem(6, Unit.Millimetre);
+                r.RelativeItem().Column(right =>
+                {
+                    NameRow(right);
+                    right.Item().PaddingTop(4).Row(gr =>
+                    {
+                        foreach (var colIdx in cols)
+                        {
+                            gr.ConstantItem(GroupW, Unit.Millimetre).Column(cc =>
+                            {
+                                foreach (var gi in colIdx) Group(cc, groups[gi], starts[gi], listening);
+                            });
+                            gr.ConstantItem(8, Unit.Millimetre);
+                        }
+                    });
+                });
+            });
+        });
+        if (BookMode) d.Page(p =>
+        {
+            p.Size(A4Bleed);
+            p.Margin(15, Unit.Millimetre);   // 재단선에서 12mm
+            p.DefaultTextStyle(x => x.FontFamily(Goth, Ko).FontSize(8).LineHeight(1.2f));
+            p.Content().AlignCenter().AlignMiddle().RotateLeft().Element(Body);
+        });
+        else d.Page(p =>
+        {
+            p.Size(PaperSize.Landscape());
+            p.Margin(12, Unit.Millimetre);
+            p.DefaultTextStyle(x => x.FontFamily(Goth, Ko).FontSize(8).LineHeight(1.2f));
+            p.Content().Element(Body);
+        });
+    }
+
+    static void Small(ColumnDescriptor c, string jp, string en)
+    {
+        c.Item().AlignCenter().Text(jp).FontFamily(Goth).FontSize(9).Bold().LineHeight(1.15f);
+        c.Item().AlignCenter().PaddingBottom(1.5f, Unit.Millimetre).Text(en).FontFamily(Goth).FontSize(6.5f).LineHeight(1.1f);
+    }
+
+    // 수험번호: 쓰는 칸 + 0~9 버블 열
+    static void IdGrid(ColumnDescriptor col)
+    {
+        const int n = 12;
+        col.Item().Border(0.8f).Padding(2, Unit.Millimetre).Column(g =>
+        {
+            g.Item().Text("じゅけんばんごうを かいて、その したの マークらんに マークして ください。").FontFamily(Goth).FontSize(6.5f).LineHeight(1.2f);
+            g.Item().PaddingBottom(1.5f, Unit.Millimetre).Text("Fill in your examinee registration number in this box, and then mark the circle for each digit of the number.").FontFamily(Goth).FontSize(5.5f).LineHeight(1.2f);
+            Small(g, "じゅけんばんごう", "Examinee Registration Number");
+            g.Item().Row(r => { for (int i = 0; i < n; i++) r.RelativeItem().Height(6, Unit.Millimetre).Border(0.6f); });
+            for (int dgt = 0; dgt <= 9; dgt++)
+            {
+                var dd = dgt;
+                g.Item().PaddingTop(0.55f, Unit.Millimetre).Row(r =>
+                {
+                    for (int i = 0; i < n; i++) r.RelativeItem().AlignCenter().Element(x => Bub(x, $"{dd}", 3.6f, 3.1f));
+                });
+            }
+        });
+    }
+
+    // 생년월일: 쓰는 칸만(실제 시험처럼)
+    static void Dob(ColumnDescriptor col) =>
+        col.Item().Border(0.8f).Padding(2, Unit.Millimetre).Column(g =>
+        {
+            g.Item().Text("せいねんがっぴを かいて ください。").FontFamily(Goth).FontSize(6.5f).LineHeight(1.2f);
+            g.Item().PaddingBottom(1.5f, Unit.Millimetre).Text("Fill in your date of birth in the box.").FontFamily(Goth).FontSize(5.5f).LineHeight(1.2f);
+            Small(g, "せいねんがっぴ", "Date of Birth");
+            g.Item().Row(r =>
+            {
+                foreach (var (h, span) in new[] { ("ねん  Year", 4), ("つき  Month", 2), ("ひ  Day", 2) })
+                    r.RelativeItem(span).Border(0.6f).AlignCenter().Text(h).FontFamily(Goth).FontSize(6.5f).LineHeight(1.3f);
+            });
+            g.Item().Row(r => { for (int i = 0; i < 8; i++) r.RelativeItem().Height(7, Unit.Millimetre).Border(0.6f); });
+        });
+
+    // 로마자 이름 칸
+    static void NameRow(ColumnDescriptor col)
+    {
+        col.Item().Text(t =>
+        {
+            t.DefaultTextStyle(x => x.FontFamily(Goth).FontSize(7.5f).LineHeight(1.2f));
+            t.Span("あなたの なまえを ローマじで かいて ください。　　");
+            t.Span("Please print in block letters.");
+        });
+        col.Item().PaddingTop(1).Row(r =>
+        {
+            r.ConstantItem(18, Unit.Millimetre).Border(0.8f).AlignCenter().AlignMiddle().Column(k =>
+            {
+                k.Item().AlignCenter().Text("なまえ").FontFamily(Goth).FontSize(7.5f).LineHeight(1.1f);
+                k.Item().AlignCenter().Text("Name").FontFamily(Goth).FontSize(6.5f).LineHeight(1.1f);
+            });
+            for (int i = 0; i < 26; i++) r.RelativeItem().Height(8, Unit.Millimetre).BorderTop(0.8f).BorderBottom(0.8f).BorderRight(0.5f);
+        });
+    }
+
+    static void Notes(IContainer c) =>
+        c.Border(0.8f).Padding(2, Unit.Millimetre).Column(n =>
+        {
+            n.Item().Text("ちゅうい  Notes").FontFamily(Goth).FontSize(8).Bold().LineHeight(1.2f);
+            n.Item().Row(r =>
+            {
+                r.RelativeItem().Column(x =>
+                {
+                    x.Item().Text("1. くろい えんぴつ（HB、No.2）で かいて ください。").FontSize(6.5f);
+                    x.Item().Text("   Use a black medium soft (HB or No.2) pencil.").FontSize(5.5f);
+                    x.Item().Text("2. かきなおす ときは、けしゴムで きれいに けして ください。").FontSize(6.5f);
+                    x.Item().Text("   Erase any unintended marks completely.").FontSize(5.5f);
+                });
+                r.ConstantItem(3, Unit.Millimetre);
+                r.RelativeItem().Column(x =>
+                {
+                    x.Item().Text("3. きたなく したり、おったり しないで ください。").FontSize(6.5f);
+                    x.Item().Text("   Do not soil or bend this sheet.").FontSize(5.5f);
+                    x.Item().Text("4. マークれい  Marking Examples").FontSize(6.5f);
+                    x.Item().PaddingTop(1).Row(e =>
+                    {
+                        e.RelativeItem().Border(0.5f).Column(k =>
+                        {
+                            k.Item().AlignCenter().Text("よい れい  Correct").FontSize(5.5f);
+                            k.Item().AlignCenter().PaddingBottom(1).Element(b => Bub(b, "", 4.6f, 3.1f, true));
+                        });
+                        e.RelativeItem(2).Border(0.5f).Column(k =>
+                        {
+                            k.Item().AlignCenter().Text("わるい れい  Incorrect").FontSize(5.5f);
+                            k.Item().AlignCenter().Text("⊘  ⊙  ◐  ○  ⊗").FontFamily(Goth, Ko).FontSize(8).LineHeight(1f);
+                        });
+                    });
+                });
+            });
+        });
+
+    static void Group(ColumnDescriptor col, (string label, int count, int opts) g, int start, bool listening)
+    {
+        col.Item().PaddingBottom(2.5f, Unit.Millimetre).Border(0.8f).Column(c =>
+        {
+            c.Item().Height(RowH, Unit.Millimetre).Background(Colors.Grey.Lighten3).BorderBottom(0.8f).AlignCenter().AlignMiddle()
+             .Text(g.label.Replace("問題", "問　題　")).FontFamily(Goth).FontSize(9).Bold().LineHeight(1f);
+            void Line(string num, int filled)
+            {
+                c.Item().Height(RowH, Unit.Millimetre).BorderBottom(0.3f).Row(r =>
+                {
+                    r.ConstantItem(9, Unit.Millimetre).BorderRight(0.6f).AlignCenter().AlignMiddle().Text(num).FontFamily(Goth).FontSize(8).Bold().LineHeight(1f);
+                    for (int k = 1; k <= 4; k++)
+                    {
+                        var kk = k;
+                        if (k > g.opts) { r.RelativeItem(); continue; }
+                        r.RelativeItem().AlignCenter().AlignMiddle().Element(x => Bub(x, $"{kk}", filled: kk == filled));
+                    }
+                });
+            }
+            if (listening) Line("れい", 2);
+            for (int i = 0; i < g.count; i++) Line($"{start + i}", 0);
+        });
+    }
+
+    public static void BuildSheet(JsonNode s, string no, string path) =>
+        Document.Create(d => Sheet(d, s, no)).GeneratePdf(path);
+
     public static void BuildAnswers(JsonNode s, string no, string path)
     {
-        var ck = s["chokai"]!;
         Document.Create(d =>
         {
             d.Page(p =>
@@ -461,7 +801,18 @@ static class Paper
                 p.Margin(16, Unit.Millimetre);
                 p.DefaultTextStyle(x => x.FontFamily(Min, Ko).FontSize(10.5f).LineHeight(1.5f));
                 p.Header().PaddingBottom(6).BorderBottom(0.6f).Text($"N3 模擬試験 第{int.Parse(no)}回　解答・聴解スクリプト・単語").FontFamily(Goth).FontSize(10);
-                p.Content().Column(col =>
+                p.Content().Column(col => AnswerBody(col, s, no, true, true));
+                p.Footer().AlignCenter().Text(t => t.CurrentPageNumber());
+            });
+        }).GeneratePdf(path);
+    }
+
+    // 정답표 + 청해 스크립트 (+ 단어장)
+    public static void AnswerBody(ColumnDescriptor col, JsonNode s, string no, bool vocab, bool breaks)
+    {
+        var ck = s["chokai"]!;
+        {
+            {
                 {
                     void Key(string title, IEnumerable<(string label, int ans)> items)
                     {
@@ -487,8 +838,8 @@ static class Paper
                     foreach (var (p, label) in new[] { ("p1", "問題１"), ("p2", "問題２"), ("p3", "問題３"), ("p4", "問題４"), ("p5", "問題５") })
                         Key("聴解 " + label, ck[p].A().Select((q, i) => ($"{i + 1}番", q["a"].I())));
 
-                    col.Item().PageBreak();
-                    col.Item().Text("聴解スクリプト").FontFamily(Goth).FontSize(13).Bold();
+                    if (breaks) col.Item().PageBreak();
+                    col.Item().PaddingTop(breaks ? 0 : 14).Text("聴解スクリプト").FontFamily(Goth).FontSize(13).Bold();
                     foreach (var (kind, line) in Audio.Script(s))
                     {
                         if (kind == "pause" || kind == "chime") continue;
@@ -498,8 +849,9 @@ static class Paper
                         col.Item().PaddingLeft(kind == "N" ? 0 : 10).Text(who + line).FontSize(10);
                     }
 
-                    col.Item().PageBreak();
-                    col.Item().Text("単語リスト（단어장）").FontFamily(Goth).FontSize(13).Bold();
+                    if (!vocab) return;
+                    if (breaks) col.Item().PageBreak();
+                    col.Item().PaddingTop(breaks ? 0 : 14).Text("単語リスト（단어장）").FontFamily(Goth).FontSize(13).Bold();
                     col.Item().PaddingTop(6).Table(tb =>
                     {
                         tb.ColumnsDefinition(cd => { cd.RelativeColumn(3); cd.RelativeColumn(4); cd.RelativeColumn(6); });
@@ -509,11 +861,204 @@ static class Paper
                             foreach (var cell in v.Strs())
                                 tb.Cell().Border(0.4f).Padding(3).Text(cell);
                     });
-                });
-                p.Footer().AlignCenter().Text(t => t.CurrentPageNumber());
-            });
-        }).GeneratePdf(path);
+                }
+            }
+        }
     }
+}
+
+static class Qr
+{
+    public static string AudioUrl(string no) =>
+        $"https://cdn.jsdelivr.net/gh/ssayuz/jlptn3@main/{no}/" + Uri.EscapeDataString($"N3模試_第{no}回_聴解.mp3");
+
+    public static string Svg(string text)
+    {
+        using var g = new QRCoder.QRCodeGenerator();
+        var m = g.CreateQrCode(text, QRCoder.QRCodeGenerator.ECCLevel.M).ModuleMatrix;
+        int n = m.Count;
+        var sb = new StringBuilder($"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {n} {n}\" width=\"{n}\" height=\"{n}\"><rect width=\"{n}\" height=\"{n}\" fill=\"#fff\"/>");
+        for (int y = 0; y < n; y++)
+            for (int x = 0; x < n; x++)
+                if (m[y][x]) sb.Append($"<rect x=\"{x}\" y=\"{y}\" width=\"1.03\" height=\"1.03\"/>");
+        return sb.Append("</svg>").ToString();
+    }
+}
+
+// 15회를 한 권으로(A4, 도련 포함 216×303). 각 회는 오른쪽 면에서 시작. 겉표지는 만들지 않음(사용자 샘플 대기).
+static class Book
+{
+    const string Kr = "Noto Serif KR", Min = "Yu Mincho", Goth = "MS Gothic";
+    public const string Title = "JLPT N3 실전 모의고사 15회";
+
+    static int Count(Action<IDocumentContainer> a)
+    {
+        var pdf = Document.Create(a).GeneratePdf();
+        return System.Text.RegularExpressions.Regex.Matches(Encoding.Latin1.GetString(pdf), @"/Type\s*/Page\b").Count;
+    }
+
+    static void Blank(IDocumentContainer d) => d.Page(p => { p.Size(Paper.A4Bleed); p.Content(); });
+
+    public static void Build(List<(string no, JsonNode set)> sets, string dir)
+    {
+        Paper.BookMode = true;
+        var chunks = new List<Action<IDocumentContainer>> { d => Front(d, sets) };
+        foreach (var (no, set) in sets) chunks.Add(d => SetPages(d, no, set));
+        chunks.Add(d => Answers(d, sets));
+        var counts = chunks.Select((c, i) =>
+        {
+            try { return Count(c); }
+            catch (Exception e) { throw new Exception($"book chunk {i} 실패", e); }
+        }).ToList();
+        var path = Path.Combine(dir, "N3모의고사15회_내지_A4.pdf");
+        Document.Create(d =>
+        {
+            for (int i = 0; i < chunks.Count; i++)
+            {
+                chunks[i](d);
+                if (counts[i] % 2 == 1 && i < chunks.Count - 1) Blank(d);
+            }
+            // 판권은 왼쪽(짝수) 면 → 전체 쪽수도 짝수
+            int sofar = counts.Sum() + counts.Take(counts.Count - 1).Count(c => c % 2 == 1);
+            if (sofar % 2 == 0) Blank(d);
+            Colophon(d);
+        }).GeneratePdf(path);
+        Console.WriteLine($"[book] {path}  ({counts.Sum() + counts.Take(counts.Count - 1).Count(c => c % 2 == 1) + 1}쪽 예상)");
+    }
+
+    static void SetPages(IDocumentContainer d, string no, JsonNode s)
+    {
+        Paper.BookNo = no;
+        Paper.Cover(d, no);
+        Paper.Moji(d, s, no);
+        int n = Paper.Bunpo(d, s, no);
+        Paper.Dokkai(d, s, no, n);
+        Paper.Chokai(d, s, no);
+        Paper.Sheet(d, s, no);
+    }
+
+    static void KrPage(IDocumentContainer d, string head, Action<ColumnDescriptor> body) =>
+        Paper.BookPage(d, head, null, head.Length > 0, body, Kr, 11);
+
+    static void Front(IDocumentContainer d, List<(string no, JsonNode set)> sets)
+    {
+        // 1 속표지
+        KrPage(d, "", c =>
+        {
+            c.Item().PaddingTop(70, Unit.Millimetre).AlignCenter().Text("JLPT N3").FontFamily(Goth).FontSize(40).Bold();
+            c.Item().PaddingTop(6).AlignCenter().Text("실전 모의고사 15회").FontSize(26).Bold();
+            c.Item().PaddingTop(14).AlignCenter().Text("문자·어휘 · 문법 · 독해 · 청해 · 답안지 · 정답과 청해 스크립트").FontSize(11);
+            c.Item().PaddingTop(4).AlignCenter().Text("청해 음성 QR 수록").FontSize(11);
+            c.Item().PaddingTop(60, Unit.Millimetre).AlignCenter().Text("ssayuza일본어").FontSize(14).Bold();
+        });
+        Blank(d);
+        // 3 브랜드 소개
+        KrPage(d, "", c =>
+        {
+            c.Item().PaddingTop(30, Unit.Millimetre).Text("생각하는 공부, 이어지는 배움").FontSize(20).Bold();
+            c.Item().PaddingTop(18).Text("ssayuza는 ‘연합’을 뜻하는 러시아어 Союз(ssayuz)에서 왔습니다. 과목과 과목, 책과 학습자를 하나로 잇는다는 뜻을 담았습니다. 한국어로 읽으면 ‘사유자(思惟者)’, 곧 생각하는 사람이 됩니다. 외우기보다 이해하고, 이해한 것을 스스로 꺼내 쓰는 공부를 지향합니다.").LineHeight(1.9f);
+            c.Item().PaddingTop(22).Text("편집 원칙").FontSize(13).Bold();
+            foreach (var (h, t) in new[]
+            {
+                ("하나. 실제 시험과 같은 틀", "문항 수, 문제 유형, 시간 배분, 답안지까지 실제 N3 시험과 같은 구성으로 만들었습니다."),
+                ("둘. 모두 새로 쓴 문제", "기출 문제를 옮기지 않고, N3 수준의 어휘와 문법으로 모든 문제를 새로 썼습니다."),
+                ("셋. 풀고 나서 다시 보는 책", "정답과 청해 스크립트를 책 뒤에 모아, 틀린 문제를 소리와 글로 다시 확인할 수 있게 했습니다."),
+            })
+            {
+                c.Item().PaddingTop(10).Text(h).Bold();
+                c.Item().PaddingLeft(8).Text(t).LineHeight(1.8f);
+            }
+            c.Item().PaddingTop(26).Text("ssayuza일본어 · ssayuza영어 · ssayuza수학").FontSize(10).FontColor(Colors.Grey.Darken2);
+        });
+        // 4 구성과 사용법
+        KrPage(d, "이 책의 구성과 사용법", c =>
+        {
+            c.Item().Text("이 책의 구성과 사용법").FontSize(18).Bold();
+            c.Item().PaddingTop(14).Text("이 책에는 JLPT N3 모의고사 15회분이 들어 있습니다. 한 회는 실제 시험과 같이 다음 순서로 되어 있습니다.").LineHeight(1.8f);
+            c.Item().PaddingTop(10).Table(tb =>
+            {
+                tb.ColumnsDefinition(cd => { cd.RelativeColumn(3); cd.RelativeColumn(2); cd.RelativeColumn(5); });
+                foreach (var h in new[] { "영역", "시간", "문항" })
+                    tb.Cell().Background(Colors.Grey.Lighten3).Border(0.5f).Padding(5).Text(h).Bold();
+                foreach (var row in new[]
+                {
+                    ("언어지식(문자·어휘)", "30분", "문제1~5, 35문항"),
+                    ("언어지식(문법)·독해", "70분", "문법 문제1~3, 23문항 / 독해 문제4~7, 16문항"),
+                    ("청해", "약 40분", "문제1~5, 28문항"),
+                })
+                {
+                    tb.Cell().Border(0.5f).Padding(5).Text(row.Item1);
+                    tb.Cell().Border(0.5f).Padding(5).Text(row.Item2);
+                    tb.Cell().Border(0.5f).Padding(5).Text(row.Item3);
+                }
+            });
+            c.Item().PaddingTop(18).Text("푸는 방법").FontSize(13).Bold();
+            foreach (var t in new[]
+            {
+                "1. 각 회 첫 쪽의 QR 코드를 스마트폰으로 찍으면 그 회의 청해 음성(MP3)이 바로 재생됩니다. 시험 전에 음성이 나오는지 먼저 확인하세요.",
+                "2. 시간을 재며 문자·어휘 → 문법·독해 → 청해 순서로 한 번에 풉니다. 청해는 음성을 멈추지 말고 끝까지 들으세요.",
+                "3. 답은 각 회 끝에 있는 답안지에 마크합니다. 답안지는 복사해서 여러 번 쓸 수 있습니다.",
+                "4. 책 뒤의 ‘정답과 청해 스크립트’로 채점하고, 틀린 청해 문제는 스크립트를 보며 다시 들어 봅니다.",
+            }) c.Item().PaddingTop(6).Text(t).LineHeight(1.8f);
+            c.Item().PaddingTop(18).Text("합격 기준").FontSize(13).Bold();
+            c.Item().PaddingTop(6).Text("N3는 180점 만점에 종합 95점 이상이고, 언어지식(문자·어휘·문법), 독해, 청해 세 영역이 각각 60점 만점에 19점 이상이어야 합격합니다. 모의고사에서는 영역마다 정답률 60% 이상을 목표로 삼으세요.").LineHeight(1.8f);
+            c.Item().PaddingTop(18).Text("음성과 PDF 자료: github.com/ssayuz/jlptn3").FontSize(10);
+            c.Item().PaddingTop(4).Text("이 책의 문제는 모두 학습용으로 새로 만든 것이며, 실제 JLPT 시험 문제가 아닙니다.").FontSize(10).FontColor(Colors.Grey.Darken2);
+        });
+        // 5 차례
+        KrPage(d, "차례", c =>
+        {
+            c.Item().Text("차례").FontSize(18).Bold();
+            c.Item().PaddingTop(16);
+            foreach (var (no, _) in sets)
+                TocLine(c, $"제{int.Parse(no)}회 모의고사", $"set{no}");
+            TocLine(c, "정답과 청해 스크립트", "answers");
+        });
+        Blank(d);
+    }
+
+    static void TocLine(ColumnDescriptor c, string label, string section) =>
+        c.Item().SectionLink(section).PaddingVertical(5).BorderBottom(0.4f).BorderColor(Colors.Grey.Lighten1).Row(r =>
+        {
+            r.RelativeItem().Text(label).FontSize(12);
+            r.AutoItem().Text(t => { t.DefaultTextStyle(x => x.FontFamily(Goth).FontSize(12)); t.BeginPageNumberOfSection(section); });
+        });
+
+    static void Answers(IDocumentContainer d, List<(string no, JsonNode set)> sets)
+    {
+        KrPage(d, "", c =>
+        {
+            c.Item().Section("answers").PaddingTop(90, Unit.Millimetre).AlignCenter().Text("정답과 청해 스크립트").FontSize(26).Bold();
+            c.Item().PaddingTop(10).AlignCenter().Text("解答・聴解スクリプト").FontFamily(Min).FontSize(14);
+        });
+        Blank(d);
+        foreach (var (no, set) in sets)
+            Paper.BookPage(d, $"정답・聴解スクリプト　第{int.Parse(no)}回", null, true, c =>
+            {
+                c.Item().PaddingBottom(4).BorderBottom(1.2f).Text($"第{int.Parse(no)}回　解答・聴解スクリプト").FontFamily(Goth).FontSize(14).Bold();
+                Paper.AnswerBody(c, set, no, false, false);
+            }, Min, 10.5f);
+    }
+
+    static void Colophon(IDocumentContainer d) =>
+        KrPage(d, "", c =>
+        {
+            c.Item().PaddingTop(150, Unit.Millimetre).Width(110, Unit.Millimetre).BorderTop(0.8f).PaddingTop(8).Column(k =>
+            {
+                k.Item().Text(Title).FontSize(13).Bold();
+                k.Item().PaddingTop(8).Text("1판 1쇄 발행　20　년　월　일").FontSize(9.5f);
+                k.Item().PaddingTop(8).Text("지은이　ssayuza일본어").FontSize(9.5f);
+                k.Item().Text("펴낸이　한건희").FontSize(9.5f);
+                k.Item().Text("펴낸곳　주식회사 부크크").FontSize(9.5f);
+                k.Item().Text("출판사등록　2014.07.15.(제2014-16호)").FontSize(9.5f);
+                k.Item().Text("주소　서울특별시 금천구 가산디지털1로 119 SK트윈타워 A동 305호").FontSize(9.5f);
+                k.Item().Text("전화　1670-8316　이메일　info@bookk.co.kr").FontSize(9.5f);
+                k.Item().Text("ISBN").FontSize(9.5f);
+                k.Item().Text("www.bookk.co.kr").FontSize(9.5f);
+                k.Item().PaddingTop(4).Text("© ssayuza일본어 2026").FontSize(9.5f);
+                k.Item().PaddingTop(8).Text("이 책의 문제는 모두 새로 만든 것으로, 실제 JLPT 시험 문제가 아닙니다. 이 책의 내용을 허락 없이 복제하거나 옮겨 실을 수 없습니다. 답안지는 개인 학습과 수업용으로 복사할 수 있습니다.").FontSize(8.5f).LineHeight(1.7f);
+            });
+        });
 }
 
 static class Scene
